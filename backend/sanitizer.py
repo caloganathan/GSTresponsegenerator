@@ -14,16 +14,26 @@ the user actually reads. The model sees "the Taxpayer"; the partner sees the
 real name in the DOCX.
 """
 
+import itertools
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 TAXPAYER_PLACEHOLDER = "the Taxpayer"
 
 # Indian statutory identifiers
-PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
-GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}\b")
-TAN_RE = re.compile(r"\b[A-Z]{4}[0-9]{5}[A-Z]\b")
-CIN_RE = re.compile(r"\b[LUu][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}\b")
+# Case is ignored throughout: people type these in lower case.
+PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b", re.IGNORECASE)
+# Either written solid, or broken up by spaces, hyphens or a line end. The
+# broken form insists on the "Z" every ordinary GSTIN carries in fourteenth
+# place; without it "31 March 2024 and" reads as a GSTIN.
+GSTIN_RE = re.compile(
+    r"(?<![0-9])(?:[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}(?![0-9A-Z])"
+    r"|[0-9]{2}[\s-]{0,2}[A-Z]{5}[\s-]{0,2}[0-9]{4}[\s-]{0,2}[A-Z]"
+    r"[\s-]{0,2}[0-9A-Z][\s-]{0,2}Z[\s-]{0,2}[0-9A-Z](?![0-9A-Z]))",
+    re.IGNORECASE)
+TAN_RE = re.compile(r"\b[A-Z]{4}[0-9]{5}[A-Z]\b", re.IGNORECASE)
+CIN_RE = re.compile(r"\b[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}\b",
+                    re.IGNORECASE)
 AADHAAR_RE = re.compile(r"\b[2-9][0-9]{3}\s?[0-9]{4}\s?[0-9]{4}\b")
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b")
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?91[\-\s]?)?[6-9][0-9]{9}(?!\d)")
@@ -127,6 +137,128 @@ def _bucket_amount(value: float) -> str:
     return "over INR 10 crore"
 
 
+# ---------------------------------------------------------------------------
+# The client's name, in the forms prose uses
+# ---------------------------------------------------------------------------
+# The name typed on the form is rarely the string printed in the notice:
+# "Private Limited" is "Pvt. Ltd.", "&" is "and", initials gain or lose their
+# stops, and a PDF breaks the name across lines or drops its spaces.
+
+_HONORIFIC_RE = re.compile(
+    r"^(?:m\s*/\s*s|messrs|tvl|the|thiru|tmt|shri|sri|shree|smt|kum|mr|mrs|ms|dr)"
+    r"\b[\s.,]*", re.IGNORECASE)
+# Honorifics given only to people, whose surname is then a name by itself.
+_PERSON_RE = re.compile(r"(?:thiru|tmt|shri|smt|kum|mr|mrs|ms|dr)\b",
+                        re.IGNORECASE)
+_LEGAL_FORMS = frozenset((
+    "private", "pvt", "pte", "p", "limited", "ltd", "llp", "opc", "inc"))
+_SAME_WORD = (
+    ("&", "and"), ("company", "co"), ("brothers", "bros"),
+    ("corporation", "corp"), ("industries", "inds"),
+    ("engineering", "engg"), ("international", "intl"),
+    ("manufacturing", "mfg"),
+)
+# Short terms a GST notice is written in. A client sharing one ("ITC Limited")
+# is matched only with its "Limited", or the notice loses the word throughout.
+_TAX_TERMS = frozenset((
+    "itc", "gst", "cgst", "sgst", "igst", "utgst", "gstr", "cess", "rcm",
+    "isd", "tds", "tcs", "hsn", "sac", "irn", "irp", "din", "arn", "pan",
+    "tan", "scn", "drc", "asmt", "adt", "rfd", "reg", "mov", "sez", "tax"))
+
+_GAP = r"[\W_]{0,6}"
+_START, _END = r"(?<![^\W_])", r"(?![^\W_])"
+_LEGAL_TAIL = (rf"(?:{_GAP}(?:private|pvt|pte|p|limited|ltd|llp|opc|inc)"
+               rf"{_END}\.?\)?)")
+
+
+def _word_pattern(word: str) -> str:
+    for group in _SAME_WORD:
+        if word.lower() in group:
+            return "(?:" + "|".join(map(re.escape, group)) + ")"
+    return re.escape(word)
+
+
+def _name_patterns(client_name: Optional[str]
+                   ) -> Tuple[List[re.Pattern], List[re.Pattern]]:
+    """
+    Patterns for the client's name: (whole name, single words of it).
+
+    The scrub applies both. The audit applies the first only: it reads the
+    whole rendered prompt, our own wording included, and one ordinary word
+    shared with a client's name would abort every run for that client.
+    """
+    name = (client_name or "").strip()
+    if len(name) < MIN_CLIENT_NAME:
+        return [], []
+
+    is_person, rest = False, name
+    while True:
+        lead = _HONORIFIC_RE.match(rest)
+        if not lead or lead.end() >= len(rest):
+            break
+        is_person = is_person or bool(_PERSON_RE.match(rest))
+        rest = rest[lead.end():]
+
+    words = re.findall(r"[^\W_]+|&", rest)
+    core = list(words)
+    while core and core[-1].lower() in _LEGAL_FORMS:
+        core.pop()
+    had_legal_form = len(core) < len(words)
+    if not core:                         # nothing but "Private Limited"
+        return [re.compile(re.escape(name), re.IGNORECASE)], []
+
+    solid = "".join(core)
+    body = _START + _GAP.join(map(_word_pattern, core)) + _END
+    is_tax_term = solid.lower() in _TAX_TERMS
+    # One word, or one run of initials, is weak evidence by itself.
+    is_single = len(core) == 1 or all(len(w) == 1 for w in core)
+
+    whole = [re.compile(body + _LEGAL_TAIL + ("+" if is_single else "*"),
+                        re.IGNORECASE)]
+    if is_single and not had_legal_form and not is_tax_term:
+        whole.append(re.compile(body, re.IGNORECASE))
+
+    single = []
+    # The bare first word of a longer name, which prose often uses alone.
+    head = core[0]
+    if len(head) >= 4 and head.lower() not in _TAX_TERMS:
+        single.append(re.compile(_START + re.escape(head) + _END,
+                                 re.IGNORECASE))
+    # The same for initials, "M R K Traders" being "MRK" in prose. Capitals
+    # only: in lower case three letters are usually a word.
+    initials = "".join(itertools.takewhile(lambda w: len(w) == 1, core))
+    if not initials and len(head) == 3:
+        initials = head
+    if len(initials) >= 3 and initials.lower() not in _TAX_TERMS:
+        single.append(re.compile(
+            _START + r"[.\s]{0,2}".join(map(re.escape, initials.upper()))
+            + _END))
+    if is_person and len(core) > 1 and len(core[-1]) >= 3:
+        single.append(re.compile(_START + re.escape(core[-1]) + _END,
+                                 re.IGNORECASE))
+    return whole, single
+
+
+def _token_for(label: str, value: str, replacements: Dict[str, str]) -> str:
+    """
+    The placeholder for one identifier, the same wherever it appears.
+
+    `replacements` spans the whole matter, so numbering continues from it. It
+    once restarted for each field, and two suppliers named in two limbs were
+    both restored to the second one's GSTIN.
+    """
+    def same(text: str) -> str:
+        return re.sub(r"[\s-]", "", text).upper()
+
+    taken = [t for t in replacements if t.startswith(f"[{label}-")]
+    for token in taken:
+        if same(replacements[token]) == same(value):
+            return token
+    token = f"[{label}-{len(taken) + 1}]"
+    replacements[token] = value
+    return token
+
+
 def scrub_text(
     text: Optional[str],
     replacements: Dict[str, str],
@@ -139,29 +271,16 @@ def scrub_text(
     result = text
 
     # Client name first: it is the identifier most likely to appear in prose.
-    if client_name and len(client_name.strip()) >= MIN_CLIENT_NAME:
-        name = client_name.strip()
-        pattern = re.compile(re.escape(name), re.IGNORECASE)
-        if pattern.search(result):
-            replacements[TAXPAYER_PLACEHOLDER] = name
-            result = pattern.sub(TAXPAYER_PLACEHOLDER, result)
+    whole, single = _name_patterns(client_name)
+    for pattern in whole + single:
+        result, found = pattern.subn(TAXPAYER_PLACEHOLDER, result)
+        if found:
+            replacements[TAXPAYER_PLACEHOLDER] = client_name.strip()
 
-        # Also catch the bare first word of a longer name ("Acme" for
-        # "Acme Industries Private Limited"), which prose often uses alone.
-        head = name.split()[0]
-        if len(head) >= 4 and head.lower() not in {"the", "shri", "smt", "messrs"}:
-            head_pattern = re.compile(rf"\b{re.escape(head)}\b", re.IGNORECASE)
-            result = head_pattern.sub(TAXPAYER_PLACEHOLDER, result)
-
-    counters: Dict[str, int] = {}
     for label, pattern in IDENTIFIER_RULES:
-        def _replace(match):
-            counters[label] = counters.get(label, 0) + 1
-            token = f"[{label}-{counters[label]}]"
-            replacements[token] = match.group(0)
-            return token
-
-        result = pattern.sub(_replace, result)
+        result = pattern.sub(
+            lambda match: _token_for(label, match.group(0), replacements),
+            result)
 
     return result
 
@@ -269,9 +388,8 @@ def audit_leaks(text: str, client_name: Optional[str] = None) -> Dict[str, list]
         matches = pattern.findall(text or "")
         if matches:
             found[label] = matches
-    if client_name and len(client_name.strip()) >= MIN_CLIENT_NAME:
-        name_pattern = re.compile(re.escape(client_name.strip()), re.IGNORECASE)
-        matches = name_pattern.findall(text or "")
-        if matches:
-            found["CLIENT_NAME"] = matches
+    whole, _ = _name_patterns(client_name)
+    matches = [m.group(0) for p in whole for m in p.finditer(text or "")]
+    if matches:
+        found["CLIENT_NAME"] = matches
     return found
