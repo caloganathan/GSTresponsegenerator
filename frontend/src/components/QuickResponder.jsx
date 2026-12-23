@@ -3,7 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import { api } from '../api';
 import LensScanner from './LensScanner';
 import ClarifyingQuestions from './ClarifyingQuestions';
-import { formatCurrency } from '../format';
+import { formatRupeesExact, headTotal } from '../format';
 import './quick-responder.css';
 
 const STEPS = [
@@ -19,6 +19,14 @@ const STAGES = [
   { key: 'verification', label: 'Citation Verification', desc: 'Checking every case law & circular against live sources' },
 ];
 
+const EMPTY_FORM = { notice_type: 'ASMT-10', state: '' };
+
+// Used until the server's own list arrives, or if it cannot be loaded.
+const FALLBACK_TIERS = [
+  { key: 'draft', label: 'Draft (Anonymised)', anonymise: true },
+  { key: 'pro', label: 'Pro (Zero-retention)', anonymise: false },
+];
+
 export default function QuickResponder({ onAuthError, onOpenMatter }) {
   const [step, setStep] = useState('upload');
   const [tier, setTier] = useState('draft');
@@ -30,7 +38,7 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
   const [uploadedNames, setUploadedNames] = useState([]);
 
   const [extractResult, setExtractResult] = useState(null);
-  const [form, setForm] = useState({ notice_type: 'ASMT-10', state: '' });
+  const [form, setForm] = useState(EMPTY_FORM);
   const [answers, setAnswers] = useState({});
   const [recon, setRecon] = useState(null);
   const [reconciling, setReconciling] = useState(false);
@@ -109,10 +117,10 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
         notice_type: extracted.notice_type || 'ASMT-10',
         state: extracted.state || '',
         gstin: extracted.gstin || '',
-        entity_name: extracted.entity_name || '',
-        reference_number: extracted.reference_number || '',
+        client_name: extracted.client_name || '',
+        notice_reference: extracted.notice_reference || '',
         notice_date: extracted.notice_date || '',
-        reply_due_date: extracted.reply_due_date || '',
+        due_date: extracted.due_date || '',
         section_invoked: extracted.section_invoked || '',
         tax_period: extracted.tax_period || '',
         amount_disputed: extracted.amount_disputed ?? '',
@@ -134,6 +142,10 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
       setScanning(false);
     }
   };
+
+  const tiers = config?.tiers || FALLBACK_TIERS;
+  // A tier this list does not know is treated as anonymising, as the server does.
+  const anonymised = tiers.find((t) => t.key === tier)?.anonymise ?? true;
 
   const handleReconUpload = async (file) => {
     if (!file) return;
@@ -177,7 +189,7 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
       gstin: String(form.gstin || '').trim().toUpperCase(),
       amount_disputed: Number.isFinite(numericAmount) ? numericAmount : undefined,
       facts: combinedFacts,
-      reconciliation: recon?.summary || undefined,
+      reconciliation: recon || undefined,
     };
   };
 
@@ -185,6 +197,14 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
     setError('');
     if (!String(form.state || '').trim()) {
       setError('Please confirm the State / Jurisdiction before generating the reply.');
+      return;
+    }
+
+    if (anonymised && !String(form.client_name || '').trim()) {
+      setError(
+        'Please enter the client name. Anonymised mode uses it on this system to remove ' +
+          'the name from the notice text, and cannot run without it.'
+      );
       return;
     }
 
@@ -275,6 +295,10 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
 
   const resetAll = () => {
     setStep('upload');
+    // Cleared so that a failed read of the next notice cannot run under this
+    // client's name.
+    setForm(EMPTY_FORM);
+    setAnswers({});
     setExtractResult(null);
     setPanelResult(null);
     setMatterId(null);
@@ -511,6 +535,17 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
 
                   <div className="qr-fields-grid">
                     <label className="qr-field">
+                      <span>
+                        Client Name{anonymised ? ' * (removed before sending)' : ''}
+                      </span>
+                      <input
+                        className="input"
+                        value={form.client_name || ''}
+                        onChange={(e) => setForm((f) => ({ ...f, client_name: e.target.value }))}
+                        placeholder="As printed on the notice"
+                      />
+                    </label>
+                    <label className="qr-field">
                       <span>GSTIN</span>
                       <input
                         className="input"
@@ -557,10 +592,10 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
                     <label className="qr-field">
                       <span>Reply Due Date</span>
                       <input
+                        type="date"
                         className="input"
-                        value={form.reply_due_date || ''}
-                        onChange={(e) => setForm((f) => ({ ...f, reply_due_date: e.target.value }))}
-                        placeholder="YYYY-MM-DD"
+                        value={form.due_date || ''}
+                        onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))}
                       />
                     </label>
                     <label className="qr-field">
@@ -576,8 +611,8 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
                       <span>Reference No.</span>
                       <input
                         className="input"
-                        value={form.reference_number || ''}
-                        onChange={(e) => setForm((f) => ({ ...f, reference_number: e.target.value }))}
+                        value={form.notice_reference || ''}
+                        onChange={(e) => setForm((f) => ({ ...f, notice_reference: e.target.value }))}
                       />
                     </label>
                   </div>
@@ -589,9 +624,11 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
                         {form.defects.slice(0, 5).map((d, i) => (
                           <li key={i}>
                             <span>{d.heading || `Defect ${i + 1}`}</span>
-                            {d.amount != null && (
-                              <span className="mono">{formatCurrency(d.amount)}</span>
-                            )}
+                            <span className="mono">
+                              {d.amount_unread
+                                ? 'Amount not read'
+                                : formatRupeesExact(headTotal(d.amount_by_head))}
+                            </span>
                           </li>
                         ))}
                       </ul>
@@ -630,6 +667,10 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
                   />
                 </div>
 
+                {/* Repeated beside the button: the alert at the top of the page is
+                    scrolled out of sight by the time anyone presses it. */}
+                {error && <div className="alert alert-danger qr-alert">{error}</div>}
+
                 <div className="qr-action-bar">
                   <div className="qr-tier-select">
                     <label>
@@ -639,18 +680,15 @@ export default function QuickResponder({ onAuthError, onOpenMatter }) {
                         value={tier}
                         onChange={(e) => setTier(e.target.value)}
                       >
-                        {(config?.tiers || [
-                          { key: 'draft', label: 'Draft (Anonymised)' },
-                          { key: 'pro', label: 'Pro (Zero-retention)' },
-                        ]).map((t) => (
+                        {tiers.map((t) => (
                           <option key={t.key} value={t.key}>
                             {t.label || t.key}
                           </option>
                         ))}
                       </select>
                     </label>
-                    {estimate?.estimated_inr != null && (
-                      <span className="muted">Est. ~₹{estimate.estimated_inr}</span>
+                    {estimate?.label && (
+                      <span className="muted">Est. {estimate.label}</span>
                     )}
                   </div>
 

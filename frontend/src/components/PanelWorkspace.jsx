@@ -104,6 +104,10 @@ export default function PanelWorkspace({ user, onComplete, onAuthError }) {
     form.notice_date && form.due_date && form.due_date < form.notice_date;
 
   const blockers = [
+    ...(tierMeta.anonymise && !String(form.client_name || '').trim()
+      ? ['The client name is empty. Anonymised mode uses it on this system to ' +
+         'remove the name from the notice text, and cannot run without it.']
+      : []),
     ...(unreadLimbs.length
       ? [`${unreadLimbs.length} limb(s) carry no amount. Take the figures from ` +
          'the notice annexure — an unread figure must never be filed as a zero.']

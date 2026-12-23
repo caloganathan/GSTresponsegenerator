@@ -366,6 +366,32 @@ def migrate_conversations(dry_run: bool = False) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+# The quick screen once named three intake fields differently from everything
+# else. Browsers holding that version still send the old names, and matters
+# saved from it still carry them.
+_LEGACY_INTAKE_KEYS = {"entity_name": "client_name",
+                       "reply_due_date": "due_date",
+                       "reference_number": "notice_reference"}
+
+
+def upgrade_intake(intake: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    The intake under its current field names, as a new dict.
+
+    A filled current field wins. A BLANK one does not: these values come from
+    form inputs, where an untouched field is an empty string, and letting that
+    hide the old value would lose the client name the anonymiser works from.
+    """
+    upgraded = dict(intake or {})
+    for old, current in _LEGACY_INTAKE_KEYS.items():
+        if old not in upgraded:
+            continue
+        value = upgraded.pop(old)
+        if not str(upgraded.get(current) or "").strip():
+            upgraded[current] = value
+    return upgraded
+
+
 def _matters_dir() -> str:
     return os.path.join(config.STATE_DIR, "matters")
 
@@ -379,7 +405,11 @@ def save_matter(matter: Dict[str, Any]) -> None:
 
 
 def get_matter(matter_id: str) -> Optional[Dict[str, Any]]:
-    return _read_document(_matters_dir(), matter_id, "matter")
+    """One matter, always with its intake under the current field names."""
+    matter = _read_document(_matters_dir(), matter_id, "matter")
+    if matter is not None:
+        matter["intake"] = upgrade_intake(matter.get("intake"))
+    return matter
 
 
 def delete_matter(matter_id: str) -> bool:
@@ -397,7 +427,7 @@ def create_matter(matter_id: str, intake: Dict[str, Any], domain: str,
         "domain": domain,
         "tier": tier,
         "status": "draft",
-        "intake": intake,
+        "intake": upgrade_intake(intake),
         "result": None,
         "metadata": {},
         "created_by": {
@@ -427,7 +457,7 @@ def complete_matter(matter_id: str, result: Dict[str, Any],
 def list_matters() -> List[Dict[str, Any]]:
     """Matter summaries for the dashboard, newest first."""
     def summarise(document: Dict[str, Any]) -> Dict[str, Any]:
-        intake = document.get("intake", {})
+        intake = upgrade_intake(document.get("intake"))
         outcome = document.get("result") or {}
         determination = outcome.get("determination") or {}
         verification = outcome.get("verification") or {}

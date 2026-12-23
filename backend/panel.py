@@ -18,7 +18,7 @@ import json
 import re
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
-from . import config, defects, grounding, sanitizer
+from . import config, defects, grounding, sanitizer, storage
 from .domains import get_pack
 from .openrouter import ask_model
 from .roles import (
@@ -316,6 +316,7 @@ async def run_panel_stream(
     stage2_start, stage2_complete, stage3_start, stage3_complete,
     verification_start, verification_complete, summary, error.
     """
+    matter = storage.upgrade_intake(matter)
     pack = get_pack(domain)
     tier = config.get_tier(tier_name)
     models = tier["models"]
@@ -326,6 +327,9 @@ async def run_panel_stream(
     replacements: Dict[str, str] = {}
     working_matter = matter
     if tier["anonymise"]:
+        if not sanitizer.has_client_name(matter):
+            yield {"type": "error", "message": sanitizer.CLIENT_NAME_REQUIRED}
+            return
         working_matter, replacements = sanitizer.sanitize_matter(matter)
         # Audit the text as the models will actually receive it — the full
         # rendered matter block, defects and all — not a hand-picked subset of
