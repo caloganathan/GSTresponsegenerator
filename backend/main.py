@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (auth as auth_module, calculators, config, deadlines, export,
-               intake, ocr, openrouter, pricing, reconciliation, storage, users)
+               intake, ocr, openrouter, pricing, reconciliation, sanitizer, storage,
+               users)
 from .auth import redact_for_role, require_auth, require_permission, resolve_user
 from .council import (
     run_council,
@@ -710,7 +711,7 @@ async def export_inline_report(
         "domain": request.domain,
         "tier": request.tier,
         "status": "complete",
-        "intake": request.intake or {},
+        "intake": storage.upgrade_intake(request.intake),
         "result": request.result or {},
         "metadata": metadata,
     }
@@ -738,7 +739,13 @@ async def run_panel_endpoint(
     _require_known_tier(request.tier)
     is_guest = bool(user.get("is_guest"))
     matter_id = None if is_guest else str(uuid.uuid4())
-    intake_data = request.intake or {}
+    intake_data = storage.upgrade_intake(request.intake)
+    # Refused before the matter is created: a run that cannot start should not
+    # leave a draft on the dashboard. The panel makes the same check itself.
+    if (config.get_tier(request.tier)["anonymise"]
+            and not sanitizer.has_client_name(intake_data)):
+        raise HTTPException(status_code=400,
+                            detail=sanitizer.CLIENT_NAME_REQUIRED)
     if not is_guest:
         storage.create_matter(matter_id, intake_data, request.domain, request.tier, user)
 

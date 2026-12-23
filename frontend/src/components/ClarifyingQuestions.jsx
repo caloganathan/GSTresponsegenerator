@@ -76,7 +76,7 @@ export default function ClarifyingQuestions({
               />
             ) : (
               <input
-                type="text"
+                type={q.type === 'date' ? 'date' : 'text'}
                 className="input"
                 value={value}
                 placeholder="Enter your answer…"

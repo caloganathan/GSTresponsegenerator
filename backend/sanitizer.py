@@ -49,6 +49,27 @@ IDENTIFIER_RULES = [
 SCRUBBED_FIELDS = ("issues", "facts", "documents_available")
 DROPPED_FIELDS = ("client_name", "gstin", "client_ref")
 
+# Portal identifiers. They lead to the taxpayer as surely as the GSTIN does,
+# and the digits inside them read as a bank account to `audit_leaks`, so sent
+# as they are they abort the run. Replaced with a token rather than dropped:
+# the reply has to quote the reference, and a missing DIN is itself a ground
+# of challenge, so counsel must still see that one was given.
+TOKENISED_FIELDS = {
+    "notice_reference": "[NOTICE-REF]",
+    "notice_arn": "[NOTICE-ARN]",
+    "din": "[NOTICE-DIN]",
+}
+
+# Below this a name is not searched for: two letters match inside ordinary
+# words, so removing them would wreck the text.
+MIN_CLIENT_NAME = 3
+
+CLIENT_NAME_REQUIRED = (
+    "Enter the client name before running in anonymised mode. The name is "
+    "removed from the notice text on this machine, and that cannot be done "
+    "without knowing it. This run was stopped before anything was sent."
+)
+
 # Defect fields that carry the notice's own prose. The department writes the
 # GSTIN, the trade name and supplier names straight into its headings and
 # contentions, and every one of these strings is rendered into the counsel
@@ -71,6 +92,18 @@ DEFECT_SCRUBBED_FIELDS = (
 DEFECT_SCRUBBED_LIST_FIELDS = (
     "client_documents_held", "evidence_held",
 )
+
+
+def has_client_name(matter: Dict[str, Any]) -> bool:
+    """
+    Whether there is a client name to scrub with.
+
+    Without one the scrub removes no name and `audit_leaks` finds none, so a
+    matter naming its client in every paragraph passes both. An anonymised run
+    must therefore stop here rather than rely on either.
+    """
+    name = str(matter.get("client_name") or "").strip()
+    return len(name) >= MIN_CLIENT_NAME
 
 
 def _bucket_amount(value: float) -> str:
@@ -106,7 +139,7 @@ def scrub_text(
     result = text
 
     # Client name first: it is the identifier most likely to appear in prose.
-    if client_name and len(client_name.strip()) >= 3:
+    if client_name and len(client_name.strip()) >= MIN_CLIENT_NAME:
         name = client_name.strip()
         pattern = re.compile(re.escape(name), re.IGNORECASE)
         if pattern.search(result):
@@ -149,6 +182,11 @@ def sanitize_matter(
 
     for field in DROPPED_FIELDS:
         clean.pop(field, None)
+
+    for field, token in TOKENISED_FIELDS.items():
+        if clean.get(field):
+            replacements[token] = str(clean[field])
+            clean[field] = token
 
     for field in SCRUBBED_FIELDS:
         if clean.get(field):
@@ -231,7 +269,7 @@ def audit_leaks(text: str, client_name: Optional[str] = None) -> Dict[str, list]
         matches = pattern.findall(text or "")
         if matches:
             found[label] = matches
-    if client_name and len(client_name.strip()) >= 3:
+    if client_name and len(client_name.strip()) >= MIN_CLIENT_NAME:
         name_pattern = re.compile(re.escape(client_name.strip()), re.IGNORECASE)
         matches = name_pattern.findall(text or "")
         if matches:

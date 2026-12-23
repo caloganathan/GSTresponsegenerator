@@ -348,7 +348,9 @@ class TestUnknownTierIsRejected:
         monkeypatch.setattr(main_module, "run_panel_stream", fake_stream)
         response = client.post(
             "/api/panel/run",
-            json={"intake": {"notice_type": "ASMT-10"}, "tier": "free"},
+            json={"intake": {"notice_type": "ASMT-10",
+                             "client_name": "Zephyrine Widgets"},
+                  "tier": "free"},
             headers=HEADERS,
         )
         assert response.status_code == 200

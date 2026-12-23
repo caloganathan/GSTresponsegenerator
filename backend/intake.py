@@ -1327,13 +1327,13 @@ def build_clarifying_questions(
             "priority": "high",
         })
 
-    if not fields.get("reply_due_date"):
+    if not fields.get("due_date"):
         questions.append({
             "id": "missing_due_date",
             "category": "Limitation & Deadlines",
-            "question": "What is the reply due date mentioned in the notice (YYYY-MM-DD)?",
-            "type": "text",
-            "field_key": "reply_due_date",
+            "question": "What is the reply due date mentioned in the notice?",
+            "type": "date",
+            "field_key": "due_date",
             "default_value": "",
             "priority": "high",
         })
