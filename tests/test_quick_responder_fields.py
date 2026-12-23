@@ -257,3 +257,61 @@ class TestTheScreenUsesNamesTheServerKnows:
         source = SCREEN.read_text(encoding="utf-8")
         assert "recon?.summary" not in source
         assert re.search(r"reconciliation: recon\b", source)
+
+
+class TestReadingANoticeWhoseClientIsNotNamed:
+    """
+    The upload step sends the notice to a model before the user has typed
+    anything. If the name is not found in the text, it cannot be removed.
+    """
+
+    UNNAMED = (
+        "FORM GST ASMT-10\nGSTIN : 33AABCZ1234L1Z5\nTax Period : FY 2023-24\n"
+        "It is noticed that Zephyrine Widgets availed input tax credit in "
+        "excess of that appearing in GSTR-2B. " * 3)
+
+    @pytest.fixture
+    def sent(self, monkeypatch):
+        prompts = []
+
+        async def fake_ask(model, messages, **kwargs):
+            prompts.extend(m["content"] for m in messages)
+            return {"ok": True, "usage": None, "content": json.dumps(
+                {"issues": "Excess credit.", "facts": "A trader."})}
+
+        monkeypatch.setattr(intake, "ask_model", fake_ask)
+        return prompts
+
+    async def _read(self, text, tier):
+        return await intake.read_notice(
+            "notice.txt", text.encode(), get_pack("gst"),
+            config.get_tier(tier))
+
+    async def test_it_is_not_sent_and_the_reader_is_told(self, sent):
+        assert intake.find_entity_name(self.UNNAMED) is None
+        result = await self._read(self.UNNAMED, "draft")
+        assert not sent
+        assert any("client name" in w.lower() and "not sent" in w
+                   for w in result["warnings"])
+        # What is read without a model still arrives.
+        assert result["fields"]["gstin"] == "33AABCZ1234L1Z5"
+        assert result["fields"]["defects"]
+
+    async def test_a_named_notice_is_still_read_without_its_name(self, sent):
+        named = NOTICE + f"{CLIENT} availed excess input tax credit."
+        result = await self._read(named, "draft")
+        assert sent
+        assert "zephyrine" not in "\n".join(sent).lower()
+        assert result["fields"]["issues"] == "Excess credit."
+
+    async def test_a_tier_that_does_not_anonymise_is_unaffected(self, sent):
+        await self._read(self.UNNAMED, "pro")
+        assert sent
+
+    async def test_a_name_that_survives_the_scrub_is_caught(
+            self, sent, monkeypatch):
+        monkeypatch.setattr(intake.sanitizer, "scrub_text",
+                            lambda text, *args, **kwargs: CLIENT)
+        result = await self._read(NOTICE, "draft")
+        assert not sent
+        assert any("CLIENT_NAME" in w for w in result["warnings"])

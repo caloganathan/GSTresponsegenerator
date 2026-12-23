@@ -1019,10 +1019,21 @@ async def extract_fields_assisted(
     replacements: Dict[str, str] = {}
     if tier.get("anonymise"):
         # The entity name must be found before scrubbing, or the sanitiser has
-        # nothing to match on and the company name goes out in clear.
+        # nothing to match on and the company name goes out in clear. When it is
+        # not found the notice is not sent at all: the audit below cannot catch
+        # a name nobody has told it.
+        client_name = find_entity_name(text)
+        if not sanitizer.has_client_name({"client_name": client_name}):
+            return {}, None, [
+                "The client name could not be found in this notice, so it "
+                "could not be removed and the notice was not sent for "
+                "reading. Enter the client name, and add the issues and facts "
+                "by hand, or use the Pro tier."
+            ]
         outgoing = sanitizer.scrub_text(text, replacements,
-                                        client_name=find_entity_name(text))
-        leaks = sanitizer.audit_leaks(outgoing[:MAX_MODEL_CHARS])
+                                        client_name=client_name)
+        leaks = sanitizer.audit_leaks(outgoing[:MAX_MODEL_CHARS],
+                                      client_name=client_name)
         if leaks:
             return {}, None, [
                 "Identifiers could not be fully removed from this notice, so "
